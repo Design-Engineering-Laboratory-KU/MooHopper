@@ -8,6 +8,7 @@ dynamic = ["version"]
 description = "Multi-objective optimization core for MooHopper (Grasshopper, CLI and GUI front ends)"
 readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
 dependencies = [
     "pymoo>=0.6.1",
     "numpy>=1.26",
@@ -19,8 +20,10 @@ dev = ["pytest>=8"]
 [project.scripts]
 moohopper = "moohopper.cli:main"
 
+# The version is written in one place: the VERSION file at the repository root.
 [tool.hatch.version]
-path = "src/moohopper/__init__.py"
+path = "../VERSION"
+pattern = "(?P<version>.+)"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/moohopper"]

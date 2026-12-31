@@ -14,11 +14,17 @@ class SpecError(ValueError):
 
 @dataclass(frozen=True)
 class Variable:
-    """A continuous design variable with bounds."""
+    """A design variable with bounds: "real" (continuous) or "integer" (whole numbers only).
+
+    With a step, the variable only takes the values lower, lower + step, lower + 2 * step, ...
+    up to upper. An integer variable has a step of 1 unless another is given.
+    """
 
     name: str
     lower: float
     upper: float
+    type: str = "real"
+    step: float | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,26 @@ class ProblemSpec:
                 raise SpecError(
                     f"variable '{variable.name}': lower ({variable.lower}) must be below upper ({variable.upper})"
                 )
+            if variable.type not in ("real", "integer"):
+                raise SpecError(
+                    f"variable '{variable.name}': type must be 'real' or 'integer', not '{variable.type}'"
+                )
+            if variable.type == "integer" and not (
+                float(variable.lower).is_integer() and float(variable.upper).is_integer()
+            ):
+                raise SpecError(
+                    f"variable '{variable.name}': an integer variable needs whole-number bounds"
+                )
+            if variable.step is not None:
+                if not 0 < variable.step <= variable.upper - variable.lower:
+                    raise SpecError(
+                        f"variable '{variable.name}': step must be above 0 and no larger than "
+                        f"the range between lower and upper"
+                    )
+                if variable.type == "integer" and not float(variable.step).is_integer():
+                    raise SpecError(
+                        f"variable '{variable.name}': an integer variable needs a whole-number step"
+                    )
         for objective in self.objectives:
             if objective.direction not in ("minimize", "maximize"):
                 raise SpecError(
@@ -75,7 +101,13 @@ class ProblemSpec:
         try:
             return cls(
                 variables=tuple(
-                    Variable(str(v["name"]), float(v["lower"]), float(v["upper"]))
+                    Variable(
+                        str(v["name"]),
+                        float(v["lower"]),
+                        float(v["upper"]),
+                        str(v.get("type", "real")),
+                        None if v.get("step") is None else float(v["step"]),
+                    )
                     for v in data.get("variables", [])
                 ),
                 objectives=tuple(

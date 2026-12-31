@@ -1,0 +1,74 @@
+# Tests the core and the client on macOS and Windows, then builds the installer on each,
+# installs it, and checks that the installed copy runs on its own bundled Python.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Core tests
+        working-directory: core
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pytest
+
+      - name: Client tests (against the real core)
+        shell: bash
+        run: |
+          export MOOHOPPER_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          dotnet test grasshopper
+
+      - name: Inno Setup (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Build the installer
+        run: python installer/build.py
+
+      - name: Install it and check (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          installer -pkg installer/dist/MooHopper_Setup_Mac_*.pkg -target CurrentUserHomeDirectory
+          dir="$HOME/Library/Application Support/McNeel/Rhinoceros/8.0/Plug-ins/Grasshopper (b45a29b1-4343-4035-989e-044e8580d9cf)/Libraries/MooHopper"
+          test -f "$dir/MooHopper.gha"
+          "$dir/python/bin/python3" -m moohopper doctor --require-bundled
+
+      - name: Install it and check (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem installer\dist\MooHopper_Setup_*.exe | Select-Object -First 1
+          if (-not $setup) { throw "Setup.exe was not built" }
+          Start-Process $setup.FullName -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          $dir = "$env:APPDATA\Grasshopper\Libraries\MooHopper"
+          if (-not (Test-Path "$dir\MooHopper.gha")) { throw "MooHopper.gha was not installed" }
+          & "$dir\python\python.exe" -m moohopper doctor --require-bundled
+          if ($LASTEXITCODE -ne 0) { throw "doctor failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ runner.os }}
+          path: |
+            installer/dist/*.pkg
+            installer/dist/*.exe
+          if-no-files-found: error

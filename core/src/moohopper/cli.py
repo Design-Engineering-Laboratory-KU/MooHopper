@@ -3,6 +3,7 @@
     moohopper run PROBLEM.json --evaluator "CMD"   optimize, evaluating with an external program
     moohopper serve                                ask/tell over stdin/stdout for front ends
     moohopper algorithms                           list the available algorithms
+    moohopper doctor                               report which Python and libraries are in use
 """
 
 from __future__ import annotations
@@ -32,7 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Once per generation the evaluator is started and given "
             '{"candidates": [{"id", "variables"}]} as JSON on stdin. It must print '
-            '{"results": [{"id", "objectives", "constraints"}]} as JSON on stdout.'
+            '{"results": [{"id", "objectives", "constraints"}]} as JSON on stdout. '
+            'A candidate that cannot be evaluated is reported as {"id", "failed": true}.'
         ),
     )
     run.add_argument("problem", help="problem definition file (JSON)")
@@ -42,6 +44,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--generations", type=int, metavar="N")
     run.add_argument("--seed", type=int)
     run.add_argument("-o", "--output", metavar="FILE", help="write the result here instead of stdout")
+    run.add_argument(
+        "--history",
+        metavar="FILE",
+        help="record every evaluation in this file as it happens (JSON Lines)",
+    )
     run.add_argument("-q", "--quiet", action="store_true", help="do not report progress on stderr")
     run.set_defaults(handler=_run)
 
@@ -53,6 +60,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     algorithms = commands.add_parser("algorithms", help="list the available algorithms")
     algorithms.set_defaults(handler=_algorithms)
+
+    doctor = commands.add_parser(
+        "doctor",
+        help="report which Python and libraries are in use, to check an installation",
+    )
+    doctor.add_argument(
+        "--require-bundled",
+        action="store_true",
+        help="fail unless this is the Python environment shipped by the installer",
+    )
+    doctor.set_defaults(handler=_doctor)
     return parser
 
 
@@ -85,22 +103,29 @@ def _run(args: argparse.Namespace) -> int:
     settings = Settings.from_dict(
         file_settings | {key: value for key, value in overrides.items() if value is not None}
     )
-    command = shlex.split(args.evaluator, posix=os.name != "nt")
-    if not command:
+    if not args.evaluator.strip():
         raise EvaluatorError("the evaluator command is empty")
+    # Windows starts programs from a single command line and has its own quoting rules,
+    # so the text is passed on as it is; elsewhere it is split the way a shell would.
+    command = args.evaluator if os.name == "nt" else shlex.split(args.evaluator)
 
-    session = OptimizationSession(problem, settings)
+    session = OptimizationSession(problem, settings, history_file=args.history)
     while not session.done:
         candidates = session.ask()
         session.tell(_evaluate(command, candidates))
         if not args.quiet:
             print(
                 f"generation {session.generation}/{settings.generations}: "
-                f"{session.evaluations} evaluations, "
+                f"{session.evaluations} evaluations ({session.failures} failed), "
                 f"{len(session.pareto_front())} solutions on the front",
                 file=sys.stderr,
             )
 
+    if session.exhausted and not args.quiet:
+        print(
+            "stopped early: every design the variables allow has been evaluated",
+            file=sys.stderr,
+        )
     text = json.dumps(session.summary(), indent=2)
     if args.output:
         try:
@@ -113,7 +138,7 @@ def _run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _evaluate(command: list[str], candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _evaluate(command: str | list[str], candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     try:
         process = subprocess.run(
             command,
@@ -148,10 +173,11 @@ def _serve(args: argparse.Namespace) -> int:
 def serve(requests: TextIO, responses: TextIO) -> int:
     """Answer one JSON request per line with one JSON response per line.
 
-    Requests:  {"op": "start", "problem": {...}, "settings": {...}}
+    Requests:  {"op": "start", "problem": {...}, "settings": {...}, "history_file": "..."}
                {"op": "ask"}
                {"op": "tell", "results": [...]}
                {"op": "result"}
+               {"op": "history"}
                {"op": "stop"}
     Responses: {"ok": true, ...} or {"ok": false, "error": "..."}
     """
@@ -169,12 +195,13 @@ def serve(requests: TextIO, responses: TextIO) -> int:
                 session = OptimizationSession(
                     ProblemSpec.from_dict(request.get("problem")),
                     Settings.from_dict(request.get("settings", {})),
+                    history_file=_history_file(request),
                 )
                 response = {"settings": session.settings.to_dict()}
             elif op == "stop":
                 stop = True
                 response = {}
-            elif op in ("ask", "tell", "result"):
+            elif op in ("ask", "tell", "result", "history"):
                 if session is None:
                     raise SessionError(f"'{op}' needs a session; send 'start' first")
                 if op == "ask":
@@ -187,8 +214,13 @@ def serve(requests: TextIO, responses: TextIO) -> int:
                     response = {
                         "generation": session.generation,
                         "evaluations": session.evaluations,
+                        "failures": session.failures,
+                        "reused": session.reused,
                         "done": session.done,
+                        "exhausted": session.exhausted,
                     }
+                elif op == "history":
+                    response = {"evaluations": session.history}
                 else:
                     response = session.summary()
             else:
@@ -205,6 +237,13 @@ def serve(requests: TextIO, responses: TextIO) -> int:
     return 0
 
 
+def _history_file(request: dict[str, Any]) -> str | None:
+    path = request.get("history_file")
+    if path is not None and not isinstance(path, str):
+        raise SessionError("'history_file' must be a file path")
+    return path
+
+
 # --- algorithms ------------------------------------------------------------
 
 
@@ -214,3 +253,52 @@ def _algorithms(args: argparse.Namespace) -> int:
     for info in ALGORITHMS.values():
         print(f"{info.name:8} {info.description}")
     return 0
+
+
+# --- doctor ----------------------------------------------------------------
+
+# The installer build puts a file of this name at the root of the Python environment
+# it ships, which is how that environment is told apart from a developer's own.
+BUNDLED_MARKER = "MOOHOPPER_BUNDLED"
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    from importlib.metadata import PackageNotFoundError, version
+    from pathlib import Path
+
+    from moohopper import __version__
+
+    bundled = (Path(sys.prefix) / BUNDLED_MARKER).is_file()
+    print(f"moohopper: {__version__}")
+    print(f"python: {sys.version.split()[0]} ({sys.executable})")
+    print(f"bundled: {'yes' if bundled else 'no'}")
+
+    healthy = True
+    for package in ("pymoo", "numpy", "scipy"):
+        try:
+            print(f"{package}: {version(package)}")
+        except PackageNotFoundError:
+            print(f"{package}: MISSING")
+            healthy = False
+    if healthy:
+        try:  # the imports an optimization needs; catches a broken or mismatched library
+            from moohopper.problem import ProblemSpec
+            from moohopper.session import OptimizationSession
+
+            OptimizationSession(
+                ProblemSpec.from_dict(
+                    {
+                        "variables": [{"name": "x", "lower": 0, "upper": 1}],
+                        "objectives": [{"name": "f"}, {"name": "g"}],
+                    }
+                )
+            ).ask()
+            print("self-test: ok")
+        except Exception as error:  # report whatever went wrong, whatever its type
+            print(f"self-test: FAILED ({type(error).__name__}: {error})")
+            healthy = False
+
+    if args.require_bundled and not bundled:
+        print("error: this is not the Python environment shipped by the installer", file=sys.stderr)
+        return 1
+    return 0 if healthy else 1

@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- net7.0 is what Rhino 8 loads on both Windows and macOS. -->
+    <TargetFramework>net7.0</TargetFramework>
+    <TargetExt>.gha</TargetExt>
+    <AssemblyName>MooHopper</AssemblyName>
+    <RootNamespace>MooHopper.Grasshopper</RootNamespace>
+    <!-- One number for everything: the VERSION file at the repository root. -->
+    <Version>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../../../VERSION').Trim())</Version>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <NoWarn>$(NoWarn);NU1701</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Built against the first Rhino 8 release so the plug-in loads in every Rhino 8. -->
+    <PackageReference Include="Grasshopper" Version="8.0.23304.9001" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../MooHopper.Client/MooHopper.Client.csproj" />
+  </ItemGroup>
+
+  <!--
+    Development builds point the plug-in at the core's virtual environment (core/.venv)
+    by writing its interpreter path next to the .gha. The installer will instead ship a
+    Python environment in a "python" folder there.
+  -->
+  <PropertyGroup>
+    <CoreVenv>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '..', '..', '..', 'core', '.venv'))</CoreVenv>
+    <DevPython Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(CoreVenv)Scripts\python.exe</DevPython>
+    <DevPython Condition="!$([MSBuild]::IsOSPlatform('Windows'))">$(CoreVenv)bin/python</DevPython>
+  </PropertyGroup>
+  <Target Name="WriteDevPythonPath" AfterTargets="Build" Condition="'$(Configuration)' == 'Debug' And Exists('$(DevPython)')">
+    <WriteLinesToFile File="$(TargetDir)moohopper-python.txt" Lines="$(DevPython)" Overwrite="true" />
+  </Target>
+
+</Project>

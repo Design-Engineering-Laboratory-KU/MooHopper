@@ -1,0 +1,30 @@
+#!/bin/bash
+# Runs before the package copies its files: removes an earlier MooHopper so that files
+# the new version no longer has do not linger. The folder holds nothing of the user's.
+#
+# The package installs "for me only", so this runs as the user, not as root.
+set -u
+
+LOG="/tmp/moohopper-install.log"
+if touch "$LOG" 2>/dev/null; then
+  exec >>"$LOG" 2>&1
+fi
+echo "=== preinstall $(date) uid=$(id -u)"
+
+if [[ "$(id -u)" -eq 0 ]]; then
+  # Not expected (the package only offers the per-user install). Without knowing whose
+  # Library is meant, removing anything would be a guess, so leave things alone.
+  echo "running as root; nothing removed"
+  exit 0
+fi
+
+OLD="$HOME/Library/Application Support/McNeel/Rhinoceros/8.0/Plug-ins/Grasshopper (b45a29b1-4343-4035-989e-044e8580d9cf)/Libraries/MooHopper"
+if [[ -d "$OLD" ]]; then
+  if [[ -f "$OLD/MooHopper.gha" ]]; then
+    rm -rf "$OLD" && echo "removed the earlier version: $OLD"
+  else
+    # A folder of this name that is not ours: keep it and let the install add to it.
+    echo "left alone, no MooHopper.gha inside: $OLD"
+  fi
+fi
+exit 0
