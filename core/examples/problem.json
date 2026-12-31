@@ -1,0 +1,20 @@
+{
+  "variables": [
+    {"name": "x", "lower": 0.0, "upper": 5.0},
+    {"name": "y", "lower": 0.0, "upper": 3.0}
+  ],
+  "objectives": [
+    {"name": "f1", "direction": "minimize"},
+    {"name": "f2", "direction": "minimize"}
+  ],
+  "constraints": [
+    {"name": "g1"},
+    {"name": "g2"}
+  ],
+  "settings": {
+    "algorithm": "nsga2",
+    "population_size": 40,
+    "generations": 30,
+    "seed": 1
+  }
+}

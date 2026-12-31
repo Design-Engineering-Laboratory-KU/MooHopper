@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "moohopper"
+dynamic = ["version"]
+description = "Multi-objective optimization core for MooHopper (Grasshopper, CLI and GUI front ends)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pymoo>=0.6.1",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+moohopper = "moohopper.cli:main"
+
+[tool.hatch.version]
+path = "src/moohopper/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/moohopper"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

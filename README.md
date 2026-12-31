@@ -31,4 +31,5 @@ Grasshopper      CLI           専用 GUI
 
 ## 状態
 
-開発開始前。まだ動くものはありません。
+- `core/`: 雛形あり。CLI から最適化を実行できます ([core/README.md](core/README.md))
+- `grasshopper/`, `gui/`: 未着手
